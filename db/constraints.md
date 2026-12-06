@@ -130,8 +130,8 @@ BR-13.2 разрешает менять имена таблиц, сохраня�
 | Ограничение | Физическая связь | Обоснование |
 |---|---|---|
 | `order_client_address_fk` | `order_data(client_id, address_id) → client_address(client_id, address_id)` | Адрес принадлежит именно клиенту заказа (BR-7.4). Одного FK на справочник адресов недостаточно. |
-| `review_context_review_fk` | `review_context(review_id) → review_data(review_id)` | Контекст не может существовать без содержания отзыва. |
-| `review_data_context_fk` | `review_data(review_id) → review_context(review_id)` | Содержание отзыва не может существовать без заказа и объекта оценки. |
+| `review_context_review_fk` | `review_context(review_id) → review_data(review_id)` | Контекст не может существовать без содержания отзыва. Технический FK декомпозиции по FOOD-101 сохраняет обязательные данные автора и содержания отзыва (BR-9.2–9.3, BR-11.3). |
+| `review_data_context_fk` | `review_data(review_id) → review_context(review_id)` | Содержание отзыва не может существовать без заказа и объекта оценки. Технический FK декомпозиции по FOOD-101 сохраняет обязательную связь с заказом и объектом оценки (BR-9.1–9.2, BR-11.3). |
 
 Оба FK между частями отзыва — `DEFERRABLE INITIALLY DEFERRED`, с NO ACTION
 при удалении и изменении ключа. Поэтому обе строки можно создать, удалить
