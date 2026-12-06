@@ -1,28 +1,28 @@
 # Обоснование ограничений FoodExpress
 
-Студент: Лисанов Александр. Схема: `lisanov_food`. Источники:
-[бизнес-правила](../docs/company-rules.md), [FOOD-101–110](../docs/backlog.md)
-и [концептуальная ERD](../docs/erd.md).
+Студент: Лисанов Александр. Схема: `lisanov_food`.
+Основание: [бизнес-правила](../docs/company-rules.md),
+[FOOD-101–110](../docs/backlog.md), [ERD](../docs/erd.md).
+Результаты проверок — в [tests.md](tests.md).
 
-Документ описывает итоговую физическую модель после файлов `01..15`.
-Файлы 01–12 создают исходную структуру, 13 убирает дублируемые сумму оплаты
-и автора отзыва, 14 отделяет хранение от SQL-интерфейса, 15 разделяет отзыв
-на две части и возвращает прямую физическую связь с клиентом.
-Результаты выполнения и восстановления архива приводятся отдельно в [tests.md](tests.md).
+## Структура и типы
 
-## Общие решения
+В итоговой схеме 13 таблиц и 8 ENUM. `order_data` и `payment_data` хранят
+заказы и оплаты. Отзыв разделён на `review_data` (автор и содержание)
+и `review_context` (заказ и объект оценки). Представления `"order"`, `payment`,
+`review` сохраняют исходные поля и поддерживают запись через INSTEAD OF-триггеры.
+`order_details`, `payment_details`, `review_details` используются для чтения.
+Переименование допустимо по BR-13.1–13.2; дополнительная таблица нужна для 3НФ
+по FOOD-101. Концептуальная ERD не изменена.
 
-- В схеме 13 базовых таблиц и 8 ENUM. `order_data`, `payment_data` хранят заказы и попытки оплаты. Сущность отзыва представлена двумя таблицами: `review_data` (автор и содержание), `review_context` (заказ и объект оценки). Остальные таблицы сохраняют исходные имена. Переименование осознанное, допустимо по BR-13.1–13.2 и отделяет таблицы от представлений с привычными именами.
-- Представления `"order"`, `payment`, `review` возвращают исходные поля, в том числе вычисляемые. Триггеры `INSTEAD OF` направляют INSERT/UPDATE/DELETE в базовые таблицы и проверяют переданные производные значения. `order_details`, `payment_details`, `review_details` предоставляют те же данные для чтения.
-- Внутренние ID имеют тип `uuid`; новые ID создаются через `exts.uuid_generate_v4()` (BR-11.1). Внешние ключи используют уже существующие UUID. `exts` и расширение предварительно существуют и не пересоздаются скриптами (BR-13.3).
-- Время хранится в `timestamp`, `date`, `time`; текущие значения берутся по времени сервера (BR-11.2).
-- Названия и ФИО ограничены 200 символами, логин и название категории — 100, телефон и части адреса — 20, внешний идентификатор оплаты — 128. Описания и ссылки имеют тип `text`. Это технические размеры по BR-11.6.
-- Цена и цена позиции — `numeric(12,2)`; суммы заказов и выплат — `numeric(14,2)`; количество — `numeric(12,3)`; рейтинги и коэффициенты — `numeric(3,2)`. Денежные итоги округляются до копеек.
-- `btrim(value) <> ''` запрещает пустую строку и строку из обычных пробелов в дополнение к `NOT NULL`.
+- ID — `uuid`, новые значения — через `exts.uuid_generate_v4()` (BR-11.1). В FK записываются существующие ID. Схема `exts` и расширение уже существуют и не пересоздаются (BR-13.3).
+- Время — `timestamp`, `date`, `time`, часовой пояс сервера (BR-11.2).
+- `varchar`: названия ресторанов, блюд, улиц и ФИО — до 200 символов; логин и категория — 100; телефон, дом и квартира/офис — 20; ID транзакции — 128. Описания и ссылки — `text` (BR-11.6).
+- Цена — `numeric(12,2)`, суммы — `numeric(14,2)`, количество — `numeric(12,3)`, рейтинги и коэффициенты — `numeric(3,2)` (BR-11.6). Деньги округляются до копеек.
 
-## Enum-типы
+## ENUM
 
-Значения сохранены без расширений. Типы перечислений реализуют BR-11.5.
+Значения реализованы без добавлений, по BR-11.5.
 
 | Тип | Значения | Основание |
 |---|---|---|
@@ -35,354 +35,243 @@
 | `payment_type` | `карта`, `наличные`, `безнал` | BR-8.2 |
 | `review_entity_type` | `блюдо`, `ресторан`, `заказ` | BR-9.1 |
 
-## CHECK-ограничения
+## CHECK
 
-Имена в таблице совпадают с SQL-скриптами. Для краткости общие проверки непустоты перечислены в одной строке, но каждый столбец имеет отдельное именованное ограничение.
+Проверка непустоты — `btrim(value) <> ''`: запрещает также строку из обычных
+пробелов. Перечисленные вместе ограничения созданы отдельно для каждого поля.
 
-| Таблица | Ограничение | Условие и обоснование |
+| Таблица | Ограничение | Условие и основание |
 |---|---|---|
-| `client` | `client_login_not_blank`, `client_phone_number_not_blank` | Логин и телефон после `btrim` не пусты: обязательные данные регистрации по BR-2.1, BR-11.3–11.4. |
-| `client` | `client_password_md5_check` | Пароль соответствует `^[0-9A-Fa-f]{32}$`: проверяется формат MD5 по BR-2.3, а не происхождение значения. |
-| `address` | `address_street_not_blank`, `address_house_number_not_blank` | Улица и дом непусты: BR-3.1, BR-11.3–11.4. |
-| `address` | `address_apartment_office_not_blank` | Квартира/офис либо `NULL`, либо непустая строка: BR-3.2. |
-| `product_category` | `product_category_name_not_blank` | Справочник содержит непустое название: BR-5.7, BR-11.3–11.4. |
-| `restaurant` | `restaurant_name_not_blank`, `restaurant_description_not_blank`, `restaurant_company_details_not_blank` | Название, описание и реквизиты непусты: BR-4.1, BR-4.5, BR-11.3–11.4. |
-| `restaurant` | `restaurant_rating_check` | `rating BETWEEN 0 AND 5`: BR-4.2. `NULL` разрешён отдельно по BR-9.7. |
-| `restaurant` | `restaurant_work_hours_check` | `work_end > work_start`: закрытие позже открытия по BR-4.4. Ночной график через полночь в этой модели не задан. |
-| `product` | `product_name_not_blank`, `product_description_not_blank` | Название и описание непусты: BR-5.2, BR-11.3–11.4. |
-| `product` | `product_photo_url_not_blank` | Фото либо отсутствует (`NULL`), либо имеет непустую ссылку: BR-5.6. Проверка доступности URL не выполняется. |
-| `product` | `product_price_check` | `price >= 0 AND price <> 'NaN'::numeric`: цена неотрицательна по BR-5.3; `NaN` не является денежной суммой. |
-| `product` | `product_rating_check` | Рейтинг в пределах 0–5: BR-5.4. Отсутствие отзывов представлено `NULL` по BR-9.7. |
-| `courier` | `courier_fio_not_blank`, `courier_phone_number_not_blank` | ФИО и телефон непусты: BR-6.1, BR-11.3–11.4. Уникальность телефона курьера не введена: BR-2.2 относится только к клиенту. |
-| `courier` | `courier_dismissal_required_check` | `status <> 'уволен' OR dismissal_date IS NOT NULL`: дата увольнения обязательна для уволенного по BR-6.3. |
-| `courier` | `courier_employment_dates_check` | Дата увольнения при наличии не раньше найма: связь дат BR-6.1, BR-6.3, дополнительно явно проверяется в D.13 шаблона тестов. |
-| `courier` | `courier_coefficient_check` | Коэффициент от 0.10 до 0.50: BR-6.4. |
-| `courier_pay` | `courier_pay_year_check` | `year > 0`: положительный календарный год месячной выплаты по BR-10.1–10.2. |
-| `courier_pay` | `courier_pay_month_check` | Месяц от 1 до 12: BR-10.1–10.2. |
-| `courier_pay` | `courier_pay_amount_check` | Сумма неотрицательна и не `NaN`: BR-10.4. |
-| `courier_pay` | `courier_pay_coefficient_check` | Применённый коэффициент от 0.10 до 0.50: BR-6.4, BR-10.2. |
-| `order_data` | `order_amount_check` | Стоимость блюд неотрицательна и не `NaN`: BR-5.3, BR-7.10. |
-| `order_data` | `order_total_amount_check` | `(order_amount + round(order_amount * 0.10, 2))::numeric(14,2) >= 1000`: минимум относится к полной сумме с комиссией по BR-7.11. Во вступительном примере company-rules ссылка на BR-7.9 ошибочна: BR-7.9 описывает статус оплаты. |
-| `order_data` | `order_delivery_required_check` | Доставленный заказ имеет `delivery_timestamp`: BR-7.12. |
-| `order_data` | `order_delivery_time_check` | Если время доставки заполнено, оно не раньше создания: BR-7.13. |
-| `order_data` | `order_description_not_blank` | Описание из ERD непусто: BR-11.3–11.4. |
-| `order_data` | `order_timestamp_finite_check` | `isfinite(order_timestamp)`: техническое условие календарного отчёта BR-11.9 и FOOD-108. `+/-infinity` не обозначает календарный месяц. Это выбранное техническое ограничение, а не отдельное дословное бизнес-правило. |
-| `order_structure` | `order_structure_quantity_check` | Количество строго положительно и не `NaN`: BR-7.15. Дробные значения разрешены. |
-| `order_structure` | `order_structure_unit_price_check` | Зафиксированная цена единицы неотрицательна и не `NaN`: BR-5.3, BR-7.10. |
-| `payment_data` | `payment_transaction_reference_not_blank` | Внешний идентификатор непуст: BR-8.2–8.3, BR-11.3–11.4. |
-| `review_context` | `review_context_order_entity_check` | При `entity_type = 'заказ'` значение `entity_id` равно `order_id`: BR-9.1–9.2. |
-| `review_data` | `review_rating_check` | Рейтинг отзыва от 1 до 5: BR-9.4. Дробный рейтинг не запрещён требованиями. |
-| `review_data` | `review_description_not_blank` | Текст отзыва непуст: BR-9.3, BR-11.3–11.4. |
-| `review_data` | `review_photo_url_not_blank` | Фото либо `NULL`, либо непустая ссылка: BR-9.3. |
+| `client` | `client_login_not_blank`, `client_phone_number_not_blank` | Непустые логин и телефон: BR-2.1, BR-11.3–11.4. |
+| `client` | `client_password_md5_check` | Формат MD5: `^[0-9A-Fa-f]{32}$`, BR-2.3. |
+| `address` | `address_street_not_blank`, `address_house_number_not_blank` | Непустые улица и дом: BR-3.1, BR-11.3–11.4. |
+| `address` | `address_apartment_office_not_blank` | Квартира/офис — NULL либо непустая строка: BR-3.2. |
+| `product_category` | `product_category_name_not_blank` | Непустое название: BR-5.7, BR-11.3–11.4. |
+| `restaurant` | `restaurant_name_not_blank`, `restaurant_description_not_blank`, `restaurant_company_details_not_blank` | Непустые название, описание, реквизиты: BR-4.1, BR-4.5, BR-11.3–11.4. |
+| `restaurant` | `restaurant_rating_check` | Рейтинг 0–5, NULL без отзывов: BR-4.2, BR-9.7. |
+| `restaurant` | `restaurant_work_hours_check` | `work_end > work_start`: BR-4.4. Переход через полночь не поддерживается. |
+| `product` | `product_name_not_blank`, `product_description_not_blank` | Непустые название и описание: BR-5.2, BR-11.3–11.4. |
+| `product` | `product_photo_url_not_blank` | Фото — NULL либо непустая ссылка: BR-5.6. Доступность URL не проверяется. |
+| `product` | `product_price_check` | Цена ≥ 0 и не NaN: BR-5.3. |
+| `product` | `product_rating_check` | Рейтинг 0–5, NULL без отзывов: BR-5.4, BR-9.7. |
+| `courier` | `courier_fio_not_blank`, `courier_phone_number_not_blank` | Непустые ФИО и телефон: BR-6.1, BR-11.3–11.4. |
+| `courier` | `courier_dismissal_required_check` | При статусе `уволен` дата увольнения обязательна: BR-6.3. |
+| `courier` | `courier_employment_dates_check` | Увольнение не раньше найма: BR-6.1, BR-6.3; проверка D.13 шаблона. |
+| `courier` | `courier_coefficient_check` | Коэффициент 0.10–0.50: BR-6.4. |
+| `courier_pay` | `courier_pay_year_check` | Год > 0: BR-10.1–10.2. |
+| `courier_pay` | `courier_pay_month_check` | Месяц 1–12: BR-10.1–10.2. |
+| `courier_pay` | `courier_pay_amount_check` | Выплата ≥ 0 и не NaN: BR-10.4. |
+| `courier_pay` | `courier_pay_coefficient_check` | Применённый коэффициент 0.10–0.50: BR-6.4, BR-10.2. |
+| `order_data` | `order_amount_check` | Стоимость блюд ≥ 0 и не NaN: BR-5.3, BR-7.10. |
+| `order_data` | `order_total_amount_check` | `(order_amount + round(order_amount * 0.10, 2))::numeric(14,2) >= 1000`: минимум с комиссией, BR-7.11. |
+| `order_data` | `order_delivery_required_check` | Доставленный заказ имеет время доставки: BR-7.12. |
+| `order_data` | `order_delivery_time_check` | Доставка не раньше создания: BR-7.13. |
+| `order_data` | `order_description_not_blank` | Непустое описание: BR-11.3–11.4. |
+| `order_data` | `order_timestamp_finite_check` | `isfinite(order_timestamp)`: ±infinity исключены для календарного отчёта, BR-11.9, FOOD-108. Техническое ограничение. |
+| `order_structure` | `order_structure_quantity_check` | Количество > 0 и не NaN; дробное разрешено: BR-7.15. |
+| `order_structure` | `order_structure_unit_price_check` | Историческая цена ≥ 0 и не NaN: BR-5.3, BR-7.10. |
+| `payment_data` | `payment_transaction_reference_not_blank` | Непустой ID транзакции: BR-8.2–8.3, BR-11.3–11.4. |
+| `review_context` | `review_context_order_entity_check` | Для типа `заказ`: `entity_id = order_id`, BR-9.1–9.2. |
+| `review_data` | `review_rating_check` | Оценка 1–5, допускается дробная: BR-9.4. |
+| `review_data` | `review_description_not_blank` | Непустой текст: BR-9.3, BR-11.3–11.4. |
+| `review_data` | `review_photo_url_not_blank` | Фото — NULL либо непустая ссылка: BR-9.3. |
 
-Поля `numeric` с указанными точностью и масштабом ограничивают размер числа. Приведение вычисленного итога к `numeric(14,2)` в `order_total_amount_check` сохраняет отказ при переполнении прежнего `total_amount`. Дополнительное сравнение с `NaN` нужно для денежных сумм и количества. Проверки диапазона рейтингов и коэффициентов также исключают `NaN`.
+Точность `numeric` ограничивает размер чисел. Приведение итога к `numeric(14,2)`
+также запрещает переполнение. Для денег и количества NaN исключён явно;
+для рейтингов и коэффициентов его исключают проверки диапазона.
 
-## Уникальность и первичные ключи
+## UNIQUE и PK
 
-| Таблица / ограничение | Столбцы | Обоснование |
+| Ограничение | Поля | Основание |
 |---|---|---|
-| `client_login_key` | `client(login)` | Независимая уникальность логина: BR-2.2. |
-| `client_phone_number_key` | `client(phone_number)` | Независимая уникальность телефона клиента: BR-2.2. |
-| `address_location_key` | `address(street, house_number, apartment_office)`; `UNIQUE NULLS NOT DISTINCT` | Одно и то же записанное сочетание адресных реквизитов не получает второй UUID. Это поддерживает запрет общего адреса у двух ресторанов, BR-3.1, BR-3.3. Два адреса с одинаковыми улицей/домом и `NULL` квартиры считаются дублем. Различные варианты написания одного физического адреса автоматически не распознаются. |
-| `restaurant_address_key` | `restaurant(address_id)` | Два ресторана не используют один адрес: BR-3.3–3.4. |
-| `payment_transaction_reference_key` | `payment_data(transaction_reference)` | Идентификатор транзакции провайдера уникален: BR-8.3. |
-| `payment_one_success_per_order` | `payment_data(order_id) WHERE status = 'успех'` | Частичный уникальный индекс запрещает вторую успешную попытку: BR-8.1. Наличие первой обеспечивает отложенный триггер. |
-| `review_context_order_entity_key` | `review_context(order_id, entity_type, entity_id)` | В одном заказе допускается только один отзыв на конкретный объект: BR-9.5. |
-| `client_address_pkey` | `(client_id, address_id)` | Повторная привязка одной пары запрещена: BR-2.5. |
-| `order_structure_pkey` | `(order_id, product_id)` | Одно блюдо встречается в заказе один раз: BR-7.16. |
-| `courier_pay_pkey` | `(year, month, courier_id)` | Одна выплата курьеру за календарный месяц: BR-10.3. |
+| `client_login_key` | `client(login)` | Уникальный логин, BR-2.2. |
+| `client_phone_number_key` | `client(phone_number)` | Уникальный телефон клиента, BR-2.2. |
+| `address_location_key` | `address(street, house_number, apartment_office)`, NULLS NOT DISTINCT | Один записанный адрес — один UUID, BR-3.1, BR-3.3. NULL квартиры также учитывается; разные написания адреса не распознаются. |
+| `restaurant_address_key` | `restaurant(address_id)` | Два ресторана не делят адрес, BR-3.3–3.4. |
+| `payment_transaction_reference_key` | `payment_data(transaction_reference)` | Уникальный внешний ID транзакции, BR-8.3. |
+| `payment_one_success_per_order` | `payment_data(order_id) WHERE status = 'успех'` | Не более одного успеха, BR-8.1. Наличие успеха проверяет триггер. |
+| `review_context_order_entity_key` | `review_context(order_id, entity_type, entity_id)` | Один отзыв на объект в заказе, BR-9.5. |
+| `client_address_pkey` | `(client_id, address_id)` | Нет повторной привязки, BR-2.5. |
+| `order_structure_pkey` | `(order_id, product_id)` | Одно блюдо — одна позиция, BR-7.16. |
+| `courier_pay_pkey` | `(year, month, courier_id)` | Одна выплата курьеру за месяц, BR-10.3. |
 
-У остальных девяти сущностей первичный ключ — соответствующий UUID идентификатор по BR-11.1. Дополнительная `review_context` имеет тот же PK `review_id`, что и `review_data`: это две части одного отзыва, новый идентификатор не создаётся. Год и месяц выплаты являются частями периода, а `transaction_reference` — внешним идентификатором провайдера. Они не являются внутренними UUID-ID; `transaction_reference` не является внешним ключом SQL.
+У остальных сущностей PK — соответствующий UUID (BR-11.1).
+Обе части отзыва используют один `review_id`. Год и месяц — части периода,
+`transaction_reference` — внешний ID провайдера, не FK.
+Уникальность названий ресторанов, блюд, категорий и телефона курьера не задана
+бизнес-правилами и не добавлена.
 
-Уникальность названий ресторанов, блюд и категорий не введена: соответствующего требования нет.
+## FK и связи ERD
 
-## Внешние ключи и соответствие ERD
+Все 15 связей концептуальной ERD представлены физическими FK: каждая ссылка
+требует существующей родительской строки. Сущность REVIEW реализована двумя таблицами с общим ключом.
 
-В исходном [docs/erd.md](../docs/erd.md) явно разделены концептуальная,
-логическая и физическая модели: нормализация относится к работе студента.
-FOOD-101 разрешает дополнительные таблицы, необходимые для нормализации;
-BR-13.2 разрешает менять имена таблиц, сохраняя ID-поля. Концептуальная ERD
-не изменена. Её сущность REVIEW реализована двумя обязательными частями
-с одним `review_id`; это декомпозиция одной сущности, а не новый вид отзыва.
-
-Все 15 связей исходной ERD имеют физические FK:
-
-| Связь ERD | Ограничение | Физическая реализация | Основание |
+| Связь ERD | Ограничение | Физическая связь | Основание |
 |---|---|---|---|
-| CLIENT → CLIENT_ADDRESS | `client_address_client_fk` | `client_address(client_id) → client(client_id)` | Существующий клиент; ON DELETE CASCADE удаляет только его привязки, не адреса. BR-2.4, BR-3.5. |
-| ADDRESS → CLIENT_ADDRESS | `client_address_address_fk` | `client_address(address_id) → address(address_id)` | Существующий адрес, BR-2.4, BR-3.4. |
-| ADDRESS → RESTAURANT | `restaurant_address_fk` | `restaurant(address_id) → address(address_id)` | Адрес ресторана, BR-3.3; отдельный UNIQUE сохраняет кардинальность. |
-| RESTAURANT → PRODUCT | `product_restaurant_fk` | `product(restaurant_id) → restaurant(restaurant_id)` | Блюдо принадлежит ресторану, BR-5.1. |
-| PRODUCT_CATEGORY → PRODUCT | `product_category_fk` | `product(product_category_id) → product_category(product_category_id)` | Категория существует, BR-5.1, BR-5.7. |
-| COURIER → COURIER_PAY | `courier_pay_courier_fk` | `courier_pay(courier_id) → courier(courier_id)` | История выплат связана с курьером, включая уволенного, BR-10.1, BR-10.6. |
-| CLIENT → ORDER | `order_client_fk` | `order_data(client_id) → client(client_id)` | Клиент заказа, BR-7.1–7.2. |
-| ADDRESS → ORDER | `order_address_fk` | `order_data(address_id) → address(address_id)` | Адрес доставки, BR-7.4. |
-| RESTAURANT → ORDER | `order_restaurant_fk` | `order_data(restaurant_id) → restaurant(restaurant_id)` | Ресторан заказа, BR-7.2. |
-| COURIER → ORDER | `order_courier_fk` | `order_data(courier_id) → courier(courier_id)` | Курьер доставки, BR-1.3, BR-7.5. |
-| ORDER → PAYMENT | `payment_order_fk` | `payment_data(order_id) → order_data(order_id)` | Заказ попытки оплаты, BR-8.1. |
-| ORDER → ORDER_STRUCTURE | `order_structure_order_fk` | `order_structure(order_id) → order_data(order_id)` | Заказ позиции, BR-7.14. |
-| PRODUCT → ORDER_STRUCTURE | `order_structure_product_fk` | `order_structure(product_id) → product(product_id)` | Блюдо позиции, BR-7.14–7.15. |
-| CLIENT → REVIEW | `review_client_fk` | `review_data(client_id) → client(client_id)` | Прямой FK автора отзыва, BR-9.2. |
-| ORDER → REVIEW | `review_context_order_fk` | `review_context(order_id) → order_data(order_id)` | Прямой FK заказа, к которому относится отзыв, BR-9.2. |
+| CLIENT → CLIENT_ADDRESS | `client_address_client_fk` | `client_address(client_id) → client(client_id)` | BR-2.4, BR-3.5. |
+| ADDRESS → CLIENT_ADDRESS | `client_address_address_fk` | `client_address(address_id) → address(address_id)` | BR-2.4, BR-3.4. |
+| ADDRESS → RESTAURANT | `restaurant_address_fk` | `restaurant(address_id) → address(address_id)` | BR-3.3. |
+| RESTAURANT → PRODUCT | `product_restaurant_fk` | `product(restaurant_id) → restaurant(restaurant_id)` | BR-5.1. |
+| PRODUCT_CATEGORY → PRODUCT | `product_category_fk` | `product(product_category_id) → product_category(product_category_id)` | BR-5.1, BR-5.7. |
+| COURIER → COURIER_PAY | `courier_pay_courier_fk` | `courier_pay(courier_id) → courier(courier_id)` | BR-10.1, BR-10.6. |
+| CLIENT → ORDER | `order_client_fk` | `order_data(client_id) → client(client_id)` | BR-7.1–7.2. |
+| ADDRESS → ORDER | `order_address_fk` | `order_data(address_id) → address(address_id)` | BR-7.4. |
+| RESTAURANT → ORDER | `order_restaurant_fk` | `order_data(restaurant_id) → restaurant(restaurant_id)` | BR-7.2. |
+| COURIER → ORDER | `order_courier_fk` | `order_data(courier_id) → courier(courier_id)` | BR-1.3, BR-7.5. |
+| ORDER → PAYMENT | `payment_order_fk` | `payment_data(order_id) → order_data(order_id)` | BR-8.1. |
+| ORDER → ORDER_STRUCTURE | `order_structure_order_fk` | `order_structure(order_id) → order_data(order_id)` | BR-7.14. |
+| PRODUCT → ORDER_STRUCTURE | `order_structure_product_fk` | `order_structure(product_id) → product(product_id)` | BR-7.14–7.15. |
+| CLIENT → REVIEW | `review_client_fk` | `review_data(client_id) → client(client_id)` | BR-9.2. |
+| ORDER → REVIEW | `review_context_order_fk` | `review_context(order_id) → order_data(order_id)` | BR-9.2. |
 
-Дополнительные FK уточняют бизнес-правило адреса и обеспечивают полноту декомпозиции:
+Дополнительные FK:
 
-| Ограничение | Физическая связь | Обоснование |
+| Ограничение | Физическая связь | Основание |
 |---|---|---|
-| `order_client_address_fk` | `order_data(client_id, address_id) → client_address(client_id, address_id)` | Адрес принадлежит именно клиенту заказа (BR-7.4). Одного FK на справочник адресов недостаточно. |
-| `review_context_review_fk` | `review_context(review_id) → review_data(review_id)` | Контекст не может существовать без содержания отзыва. Технический FK декомпозиции по FOOD-101 сохраняет обязательные данные автора и содержания отзыва (BR-9.2–9.3, BR-11.3). |
-| `review_data_context_fk` | `review_data(review_id) → review_context(review_id)` | Содержание отзыва не может существовать без заказа и объекта оценки. Технический FK декомпозиции по FOOD-101 сохраняет обязательную связь с заказом и объектом оценки (BR-9.1–9.2, BR-11.3). |
+| `order_client_address_fk` | `order_data(client_id, address_id) → client_address(client_id, address_id)` | Адрес принадлежит клиенту заказа, BR-7.4. |
+| `review_context_review_fk` | `review_context(review_id) → review_data(review_id)` | Контекст имеет автора и содержание, BR-9.2–9.3, BR-11.3; декомпозиция FOOD-101. |
+| `review_data_context_fk` | `review_data(review_id) → review_context(review_id)` | Содержание имеет заказ и объект оценки, BR-9.1–9.2, BR-11.3; декомпозиция FOOD-101. |
 
-Оба FK между частями отзыва — `DEFERRABLE INITIALLY DEFERRED`, с NO ACTION
-при удалении и изменении ключа. Поэтому обе строки можно создать, удалить
-или согласованно изменить в одной транзакции; к COMMIT у каждой части есть
-ровно одна парная строка. Односторонняя запись или удаление не фиксируются.
+FK между частями отзыва — `DEFERRABLE INITIALLY DEFERRED`, ON UPDATE/DELETE
+NO ACTION. Обе части создаются, меняются и удаляются одной транзакцией;
+к COMMIT непарных строк быть не может. Остальные FK имеют ON DELETE RESTRICT,
+кроме `client_address_client_fk`: CASCADE удаляет привязки клиента, сохраняя адреса.
+ON UPDATE — NO ACTION. Так сохраняется история заказов, оплат, отзывов и выплат.
 
-Для остальных FK выбран ON DELETE RESTRICT, кроме указанного каскада
-привязок клиента. ON UPDATE использует NO ACTION. Удаление клиентов, заказов,
-блюд и курьеров с историей запрещено. Прямой FK автора и FK заказа проверяют
-существование обеих сущностей; отдельный отложенный триггер проверяет,
-что автор отзыва совпадает с клиентом заказа (BR-9.2).
+## NOT NULL
 
-## Обязательные поля и разрешённый NULL
+Все хранимые поля обязательны по BR-11.3, кроме перечисленных ниже.
+Дополнительные основания: клиент — BR-2.1; ресторан — BR-4.1, BR-4.4–4.5;
+блюдо — BR-5.1–5.2; курьер — BR-6.1; заказ — BR-7.1–7.10; оплата — BR-8.2;
+отзыв — BR-9.1–9.4; адрес — BR-3.1; категория — BR-5.7; выплата — BR-10.1–10.3;
+связи — BR-2.5, BR-7.14. Все поля `review_context` и оба поля составного FK адреса
+обязательны, поэтому NULL не позволяет обойти связь.
 
-Хранимые столбцы обязательны по BR-11.3, кроме случаев ниже. Обязательность
-регистрационных данных следует из BR-2.1; данных ресторана — BR-4.1, BR-4.4–4.5;
-блюда — BR-5.1–5.2; курьера — BR-6.1; заказа — BR-7.1–7.10; попытки оплаты —
-BR-8.2; отзыва — BR-9.1–9.4. Составной FK заказа содержит два `NOT NULL`
-столбца: принадлежность адреса клиенту нельзя обойти с помощью `NULL`.
-
-| Таблица | Поле | Обоснование NULL |
+| Таблица | Поле с разрешённым NULL | Основание |
 |---|---|---|
-| `address` | `apartment_office` | Дом или вход без квартиры/офиса: BR-3.2. |
-| `product` | `photo_url` | Фото необязательно: BR-5.6. |
-| `review_data` | `photo_url` | Фото необязательно: BR-9.3. |
-| `product`, `restaurant` | `rating` | Без отзывов рейтинг равен `NULL`: BR-9.7. |
-| `courier` | `dismissal_date` | Работающий курьер может не иметь даты увольнения: BR-6.3. Для уволенного действует CHECK. |
-| `order_data` | `delivery_timestamp` | До доставки время завершения может отсутствовать: BR-7.12. Для доставленного заказа действует CHECK. |
+| `address` | `apartment_office` | Дом/вход без квартиры, BR-3.2. |
+| `product` | `photo_url` | Необязательное фото, BR-5.6. |
+| `review_data` | `photo_url` | Необязательное фото, BR-9.3. |
+| `product`, `restaurant` | `rating` | Нет отзывов, BR-9.7. |
+| `courier` | `dismissal_date` | Работающий курьер, BR-6.3. |
+| `order_data` | `delivery_timestamp` | Заказ ещё не доставлен, BR-7.12. |
 
-Комиссия, итог и статус оплаты отсутствуют среди хранимых столбцов `order_data`;
-сумма отсутствует в `payment_data`. Их значения в представлениях не бывают
-NULL: исходная сумма обязательна, FK гарантирует существование заказа,
-а формулы и CASE возвращают определённый результат. Это гарантия базовых
-таблиц и запросов, а не отдельный NOT NULL на представлении.
+У вычисляемых полей представлений нет отдельного NOT NULL. Непустой результат
+обеспечивают обязательные исходные данные, FK и формулы.
 
-`review_data.client_id` снова хранится как обязательный UUID с прямым FK
-к `client`. В `review_context` обязательны `review_id`, `order_id`,
-`entity_type`, `entity_id`. Обязательность обеих частей обеспечивают
-взаимные отложенные FK по `review_id`.
+## DEFAULT и представления
 
-## Значения по умолчанию и вычисления
-
-| Поля | Реализация | Основание |
+| Поле | Значение | Основание |
 |---|---|---|
-| UUID-PK сущностей | `DEFAULT exts.uuid_generate_v4()` | BR-11.1. Явные UUID допускаются при импорте. |
-| `order_timestamp`, `transaction_timestamp`, `review_timestamp` | `DEFAULT localtimestamp` | Текущее серверное время, BR-7.1, BR-8.2, BR-9.3, BR-11.2. Исторические даты разрешены. |
-| `courier.coefficient` | `DEFAULT 0.10` | Начальный коэффициент, BR-6.5. |
-| `"order".commission` | `round(order_amount * 0.10, 2)` в представлении | Комиссия 10%, BR-1.4, BR-7.10. |
-| `"order".total_amount`, `payment.amount` | `order_amount + round(order_amount * 0.10, 2)` в представлениях | BR-1.5, BR-7.10, BR-8.4. |
-| `"order".pay_status` | CASE по попыткам в `payment_data` | Есть успех — `оплачен`; все имеющиеся попытки ошибочны — `ошибка`; иначе — `ожидает`, BR-8.7. При отсутствии попыток принято начальное `ожидает`. |
-| `review.client_id` | Хранимый `review_data.client_id` | Автор отзыва, проверяемый FK и сравнением с клиентом заказа, BR-9.2. |
+| UUID-PK самостоятельных сущностей | `exts.uuid_generate_v4()` | BR-11.1; явный UUID разрешён при импорте. |
+| `order_timestamp`, `transaction_timestamp`, `review_timestamp` | `localtimestamp` | BR-7.1, BR-8.2, BR-9.3, BR-11.2; исторические даты разрешены. |
+| `courier.coefficient` | `0.10` | BR-6.5. |
+| `"order".commission` | `round(order_amount * 0.10, 2)` | BR-1.4, BR-7.10. |
+| `"order".total_amount`, `payment.amount` | `order_amount + round(order_amount * 0.10, 2)` | BR-1.5, BR-7.10, BR-8.4. |
+| `"order".pay_status` | Есть успех — `оплачен`; все попытки ошибочны — `ошибка`; иначе — `ожидает` | BR-8.7. Без попыток принято `ожидает`. |
 
-На представлениях заданы DEFAULT для UUID и времени, поэтому пропуск этих полей
-сохраняет прежнее поведение; явный `NULL` идентификатора строки или времени отклоняется.
-Производные поля можно не передавать. Ненулевое явно переданное значение должно
-совпадать с расчётом. Для производных полей `NULL` означает «вычислить»: строковый
-триггер представления не отличает пропущенное поле от явно переданного `NULL`.
-При UPDATE исходных данных неизменённое производное значение OLD не считается
-попыткой подмены; возвращаемая строка содержит новый расчёт.
+Комиссия, итог и сумма попытки вычисляются из текущей стоимости заказа.
+Автор `review.client_id` читается из сохранённого `review_data.client_id`.
 
-Для `review.client_id` сохранён совместимый ввод: при INSERT пропуск или NULL
-заполняет автора из указанного заказа, а переданный UUID должен ему соответствовать.
-При UPDATE с переносом отзыва в другой заказ неизменённый входной автор OLD
-заменяется автором нового заказа; явно изменённый UUID должен совпадать с ним.
-Полученное значение сохраняется в `review_data.client_id`, а последующее чтение
-возвращает именно его. Это правило ввода представления, а не вычисляемый столбец
-базовой таблицы. Прямой INSERT NULL в `review_data.client_id` запрещён.
+В представлениях UUID и время имеют DEFAULT; явный NULL этих обязательных полей
+отклоняется. Для вычисляемых полей пропуск и NULL означают «вычислить»;
+переданное ненулевое значение должно совпасть с расчётом. При UPDATE разрешено
+неизменённое производное значение OLD, даже если его источник изменён;
+RETURNING возвращает новый расчёт.
 
-## Межтабличные правила
+При INSERT в `review` пропуск/NULL автора заполняется клиентом заказа.
+При переносе отзыва в другой заказ неизменённый входной автор OLD заменяется
+клиентом нового заказа. Явно изменённый UUID должен соответствовать заказу.
+Результат хранится в `review_data`; прямой NULL в её `client_id` запрещён.
 
-### Оплаты
+Представления поддерживают SELECT/INSERT/UPDATE/DELETE/RETURNING, но не TRUNCATE,
+ON CONFLICT и использование как цели FK. Очистка — через `erase_test_data()`.
+При конкурентном изменении строки устаревшая запись отклоняется с `40001`:
+транзакцию нужно повторить после чтения. В примере E.3 клиент и объект должны
+принадлежать выбранному заказу; независимые LIMIT 1 этого не гарантируют.
 
-`payment_data` хранит `payment_id`, `order_id`, `payment_type`,
-`transaction_reference`, `transaction_timestamp`, `status`. Тип оплаты относится
-к попытке, поэтому разные попытки заказа могут иметь разные способы (BR-8.6).
-Данные карт отсутствуют (BR-1.7, BR-8.5). Сумма вычисляется по заказу, поэтому
-независимой копии, расходящейся с итогом заказа, нет.
+## Межтабличные проверки
 
-Индекс `payment_one_success_per_order` немедленно запрещает второй успех.
-`check_payment_consistency()` и отложенные триггеры
-`payment_90_consistency_check`, `order_payment_consistency_check` проверяют
-наличие ровно одной успешной попытки. `payment_prepare` согласует изменения
-через базовую строку заказа, `payment_truncate_check` запрещает очистку только
-оплат с сохранением неоплаченных заказов. Старый триггер записи агрегированного
-статуса удалён: статус всегда вычисляется по BR-8.7.
+- **Оплата:** `payment_one_success_per_order` запрещает второй успех; `check_payment_consistency()` требует ровно один успех к COMMIT (BR-8.1). Заказ, состав и оплата записываются одной транзакцией. `ожидает`/`ошибка` возможны внутри неё, после COMMIT каждый заказ оплачен. Это выбранная трактовка BR-8.1/8.7; длительная асинхронная оплата между транзакциями не поддерживается. Неверный явно переданный статус оплаты отклоняется. Тип оплаты относится к попытке (BR-8.6), данные карт не хранятся (BR-1.7, BR-8.5).
+- **Состав:** `check_order_consistency()` требует хотя бы одну позицию, блюда только из ресторана заказа и `order_amount = round(sum(unit_price * quantity), 2)` (BR-7.3, BR-7.10, BR-7.14). Смена ресторана блюда также проверяется. Округление — после суммирования. `unit_price` сохраняет цену заказа и не меняется вместе с меню; передаётся при создании позиции.
+- **Отзыв:** автор совпадает с клиентом заказа; ресторан — с рестораном заказа; блюдо входит в состав; отзыв на заказ указывает на этот заказ (BR-9.2). Проверяются изменения обеих частей, заказа и состава. Если меняется клиент заказа, авторы отзывов обновляются в той же транзакции; автоматически они не меняются. Проверки действуют и при прямой записи в таблицы. Запрета отзывов на недоставленный заказ нет.
+- **Рейтинг:** `rating_change()` при INSERT/UPDATE/DELETE обеих частей пересчитывает старую и новую цели, округляя среднее до двух знаков. Без отзывов — NULL, у заказа агрегата нет (BR-9.6–9.7). Функция не меняет отзывы и не вызывает себя. Прямое ручное изменение `product.rating`/`restaurant.rating` отдельно не запрещено.
 
-Момент обязательного наличия успеха в BR-8.1 не указан. Здесь заказ, его состав
-и успешная оплата фиксируются одной транзакцией: проверка выполняется к COMMIT.
-Статусы `ожидает` и `ошибка` возможны внутри транзакции; каждый сохранённый заказ
-имеет успешную оплату и отображается как `оплачен`. Это выбранная трактовка
-BR-8.1 и BR-8.7; длительную асинхронную оплату между транзакциями она не моделирует.
+Проверки заказа вызывают `order_consistency_check`,
+`order_structure_consistency_check`, `product_restaurant_consistency_check`;
+оплаты — `order_payment_consistency_check`, `payment_90_consistency_check`.
+`order_structure_truncate_check` и `payment_truncate_check` проверяют очистку.
+Проверки согласованности отложены до COMMIT; их можно вызвать раньше через
+`SET CONSTRAINTS ALL IMMEDIATE` после заполнения связанных данных.
+Блокировки согласуют параллельные изменения. Триггеры TRUNCATE сразу запрещают
+отдельно очистить оплаты или позиции с сохранением заказов; очистка отзывов
+сбрасывает рейтинги. `erase_test_data()` очищает все 13 таблиц одним TRUNCATE;
+повторный вызов допустим и не удаляет объекты схемы (FOOD-103).
 
-### Адрес и состав заказа
+## 3НФ
 
-Составной FK `order_client_address_fk` проверяет, что адрес связан именно
-с клиентом заказа (BR-7.4). Удалить использованную привязку нельзя.
+Для нетривиальной зависимости `X → A` в 3НФ `X` должен быть сверхключом
+либо `A` — частью потенциального ключа. Здесь проверяются зависимости
+из бизнес-правил, а не случайные совпадения тестовых данных.
 
-`check_order_consistency()` проверяет наличие позиции, совпадение ресторанов
-всех блюд с рестораном заказа и
-`order_amount = round(sum(unit_price * quantity), 2)` (BR-7.3, BR-7.10, BR-7.14).
-Округление выполняется один раз после суммирования.
+| Таблица | Ключи и зависимости |
+|---|---|
+| `client` | `client_id`, уникальные `login`, `phone_number` определяют строку. |
+| `address` | `address_id`; уникальное сочетание адресных полей с NULLS NOT DISTINCT. |
+| `client_address` | Ключ `(client_id, address_id)`; неключевых полей нет. |
+| `product_category` | `product_category_id → product_category_name`. |
+| `restaurant` | `restaurant_id` и уникальный `address_id` определяют строку. |
+| `product` | `product_id` определяет все атрибуты блюда; название, ресторан и категория по отдельности — нет. |
+| `courier` | `courier_id` определяет сведения и коэффициент; статус не определяет конкретную дату увольнения. |
+| `courier_pay` | `(year, month, courier_id) → amount, coefficient_used`; коэффициент не определяет сумму. |
+| `order_data` | `order_id` определяет данные заказа; вычисляемые комиссия, итог и статус оплаты не хранятся. |
+| `order_structure` | `(order_id, product_id) → quantity, unit_price`; историческая цена не зависит только от `product_id`. |
+| `payment_data` | `payment_id` и уникальный `transaction_reference` определяют строку; суммы нет. Частичный индекс успеха не делает `order_id` ключом всей таблицы. |
+| `review_data` | `review_id → client_id, review_timestamp, description, photo_url, rating`; `order_id` отсутствует. |
+| `review_context` | Ключи `review_id` и `(order_id, entity_type, entity_id)`; `client_id` отсутствует. |
 
-`order_consistency_check` и `order_structure_consistency_check` отложены до
-конца транзакции. `product_restaurant_consistency_check` проверяет смену ресторана
-блюда. `order_structure_prepare` согласует изменения через строки блюд и заказов;
-`order_structure_truncate_check` запрещает отдельно очистить состав.
+При заданных зависимостях таблицы соответствуют 3НФ. Комиссия и итог вычисляются,
+поэтому зависимость `order_amount → commission, total_amount` не хранится.
+Сумма оплаты также вычисляется, устраняя `payment.order_id → amount`.
+Статус оплаты не хранится, включая постоянное `оплачен` в зафиксированных данных.
 
-`order_structure.unit_price` — цена единицы на момент заказа. Она не изменяется
-вслед за текущей `product.price`; это сохраняет исторические суммы по BR-7.10.
-Цена передаётся при создании позиции, автоматического копирования из меню нет.
+`review_data` и `review_context` пересекаются только по `review_id` — ключу
+обеих таблиц. JOIN восстанавливает отзыв без размножения строк, взаимные FK
+исключают непарные части. Поэтому декомпозиция не теряет данные.
+`order_id → client_id` проверяется между таблицами и не нарушает 3НФ каждой из них.
+Полиморфные ограничения типа объекта не задают эту зависимость для всей таблицы.
 
-### Отзывы и рейтинги
-
-`review_data` содержит автора, дату, текст, фото и рейтинг; `review_context`
-содержит заказ, тип и ID оцениваемого объекта. `review` объединяет обе части
-по общему PK `review_id`. Поля `entity_type` и `entity_id` представляют три
-вида объекта по BR-9.1: один обычный FK не может ссылаться попеременно
-на три таблицы.
-
-Проверка BR-9.2 выполняется по объединённому отзыву: его автор должен совпадать
-с клиентом заказа, ресторан — с рестораном заказа, блюдо — входить в состав
-этого заказа, а отзыв на заказ — указывать на этот заказ. Проверки срабатывают
-при изменении каждой части отзыва и при обратных изменениях заказа/состава.
-Изменения согласуются блокировками связанных строк. Ограничения «только
-доставленный заказ» и «только целочисленная оценка» не добавлены: BR-9 их нет.
-
-Если меняется клиент заказа, авторы его существующих отзывов должны быть
-согласованно изменены в той же транзакции. Автоматической подмены сохранённого
-автора нет. К COMMIT рассогласование вызывает ошибку. Прямой SQL к физическим
-таблицам проходит те же отложенные проверки, что и запись через `review`.
-
-`rating_change()` пересчитывает среднее при INSERT/UPDATE/DELETE обеих частей
-отзыва. При переносе оценки пересчитываются старая и новая цели. Среднее
-округляется до двух знаков; без отзывов получается NULL (BR-9.6–9.7).
-Для заказа агрегата нет. Очистка отзывов сбрасывает рейтинги. Функция не меняет
-отзывы и не вызывает сама себя. Прямой административный UPDATE `product.rating`
-или `restaurant.rating` отдельно не запрещён.
-
-Все отложенные проверки можно вызвать через `SET CONSTRAINTS ALL IMMEDIATE`
-после заполнения связанных данных. Внутренние функции работают с физическими
-таблицами. `erase_test_data()` очищает все 13 таблиц одним TRUNCATE, поэтому
-проверки видят согласованное пустое состояние; повторная очистка допустима.
+`order_amount` хранится как проверяемый итог состава, рейтинги — как агрегаты
+отзывов по FOOD-105. Межтабличный агрегат сам по себе не создаёт зависимости
+между неключевыми полями одной таблицы.
 
 ## Процедуры и отчёты
 
-- `add_product` сохраняет параметр `p_rating`, но принимает только `NULL`: у нового блюда нет отзывов (BR-9.7). Это отличие от примера E.1 с рейтингом 4.5; приоритет отдан бизнес-правилу. Неверные родительские UUID, пустые поля и недопустимая цена вызывают ошибки. Исходная цена проверяется до округления, поэтому `-0.001` не превращается в допустимый ноль.
-- `insert_test_data(n)` добавляет независимую партию. Создаются `n` клиентов/курьеров/категорий/ресторанов, `5n` адресов/блюд/заказов/попыток/отзывов, `4n` привязок клиентов и необходимое число позиций (BR-11.7). `6n` выплат покрывают текущий месяц и пять предыдущих (BR-10.7). Первый курьер активен (BR-6.6). Каждому из `5n` отзывов соответствуют две строки с одним `review_id`: в `review_data` и `review_context`. Это не удваивает число отзывов; представление `review` возвращает `5n` строк. Генератор пишет в базовые таблицы без производных сумм и статуса оплаты.
-- Даты генератора попадают в пересечение последних 180 дней и шести календарных месяцев. ENUM выбираются через `enum_range()`, пароль — `md5(random()::text)`, UUID — `exts.uuid_generate_v4()`. Прямых вызовов собственных процедур или функций нет; триггеры срабатывают автоматически.
-- `courier_salary()` считает доставленные заказы текущего месяца по `order_timestamp`, как C.8 шаблона. Комиссия вычисляется из стоимости заказа. Применяется сохранённый коэффициент текущей выплаты либо текущий коэффициент курьера, затем назначается коэффициент следующего месяца. Повторный вызов обновляет сумму, сохраняя `coefficient_used`. Уволенный получает выплату, но его коэффициент не меняется (BR-10.2–10.6). Автоматическое расписание запуска не создаётся.
-- `get_statistic()` сохраняет пять имён выходных полей BR-13.2. Доставленные заказы читаются одним MATERIALIZED CTE; денежные итоги считаются до JOIN с позициями. Лучшее блюдо определяется по сумме количества, клиент — по числу заказов, ничьи разрешаются через `random()`. `best_user` содержит `client.login` (BR-2.6). Без доставок ресторан имеет сумму 0 и `NULL` для среднего и победителей.
-- `how_much_money` использует рекурсивный CTE и LAG после заполнения пропусков (BR-11.9). Выплаты агрегируются отдельно от заказов. Без доставленных заказов отчёт пуст. Историческая выплата в месяце без заказов сохраняется и даёт отрицательную прибыль: формула FOOD-108 имеет приоритет над примером, обещающим нулевую прибыль для любого пустого месяца.
-
-Индексы `payment_order_idx`, `review_context_entity_idx` ускоряют поиск попыток заказа
-и отзывов на объект; они не заменяют корректную агрегацию по BR-11.8.
-
-## Обоснование третьей нормальной формы
-
-Проверяется физическое хранение, а не набор колонок результирующего SELECT.
-Для каждой нетривиальной функциональной зависимости `X → A` в 3НФ определитель
-`X` должен быть сверхключом либо `A` должен входить в потенциальный ключ.
-Проверка опирается на бизнес-правила и ограничения; случайные совпадения
-в одной тестовой выборке не считаются функциональными зависимостями.
-
-| Базовая таблица | Ключи и зависимости | Почему нет нарушающей 3НФ зависимости |
-|---|---|---|
-| `client` | `client_id`, уникальные `login` и `phone_number` определяют строку. | Все заданные определители — ключи. Пароль не определяет клиента. |
-| `address` | `address_id`; уникальное сочетание `(street, house_number, apartment_office)` с NULLS NOT DISTINCT. | Адресные реквизиты описывают один адрес; улица или дом по отдельности строку не определяют. |
-| `client_address` | Ключ `(client_id, address_id)`. | Неключевых атрибутов нет; один клиент может иметь несколько адресов и наоборот. |
-| `product_category` | `product_category_id → product_category_name`. | Определитель — PK; название категории не объявлено уникальным. |
-| `restaurant` | `restaurant_id` и уникальный `address_id` определяют строку. | Неключевые атрибуты не определяют друг друга по бизнес-правилам. |
-| `product` | `product_id →` название, категория, цена, ресторан, фото, рейтинг, статус, описание. | Название, ресторан или категория не определяют остальные данные блюда. |
-| `courier` | `courier_id →` сведения и текущий коэффициент. | ФИО, телефон и статус не объявлены ключами и не задают другие атрибуты. Требование даты увольнения не является зависимостью от статуса к конкретной дате. |
-| `courier_pay` | `(year, month, courier_id) → amount, coefficient_used`. | Выплата и применённый коэффициент относятся к полному периоду и курьеру. Один коэффициент не определяет сумму. |
-| `order_data` | `order_id →` клиент, адрес, ресторан, курьер, время, стоимость, статус, описание. | Комиссия, итог и агрегированный статус не хранятся. Клиент/адрес/стоимость не определяют другие данные заказа. |
-| `order_structure` | `(order_id, product_id) → quantity, unit_price`. | Количество и историческая цена относятся к полной позиции; цена не определяется только текущим `product_id`. |
-| `payment_data` | `payment_id` и уникальный `transaction_reference` определяют строку. | Сумма удалена; `order_id` не определяет тип, время или статус произвольной попытки. Частичная уникальность успешной оплаты не делает `order_id` ключом всей таблицы. |
-| `review_data` | `review_id → client_id, review_timestamp, description, photo_url, rating`. | Определитель — PK. `order_id` в этой таблице отсутствует; клиент может оставить несколько отзывов и не определяет их содержание. |
-| `review_context` | `review_id` и `(order_id, entity_type, entity_id)` определяют строку. | Автор здесь не хранится. Заказ или тип по отдельности не определяют контекст произвольного отзыва. Условные проверки отдельного типа не создают такую зависимость для всей таблицы. |
-
-Из хранения устранены зависимости с неключевыми определителями:
-
-| Исходная зависимость | Реализация после нормализации |
+| Объект | Решение |
 |---|---|
-| `order_amount → commission, total_amount` | Формулы в представлениях `"order"` и `payment`. |
-| `payment.order_id → amount` | Сумма попытки вычисляется по связанному заказу. |
-| `review.order_id → client_id` | `order_id` хранится в `review_context`, а `client_id` — в `review_data`; вместе они не находятся ни в одной базовой таблице. |
-| Постоянный `pay_status = 'оплачен'` в зафиксированных данных при BR-8.1 | Статус вычисляется по попыткам; хранимого столбца нет. |
+| `add_product` | `p_rating` принимает только NULL: новое блюдо ещё без отзывов, BR-9.7. Поэтому пример E.1 с 4.5 отклоняется. Проверяются родительские ID, непустые поля и цена до округления, включая `-0.001` (FOOD-104). |
+| `insert_test_data(n)` | Добавляет партию без очистки: `n` клиентов/курьеров/категорий/ресторанов; `5n` адресов/блюд/заказов/оплат/отзывов; `4n` привязок; нужные позиции (BR-11.7). Каждый отзыв имеет по строке в обеих частях. `6n` выплат — за текущий и пять предыдущих месяцев (BR-10.7). Первый курьер активен (BR-6.6). |
+| `courier_salary()` | Доставленные заказы текущего месяца по `order_timestamp` (C.8). Сначала выплата по сохранённому коэффициенту месяца, затем новый коэффициент. Повторный расчёт обновляет сумму, сохраняя `coefficient_used`. Уволенный получает выплату без смены коэффициента (BR-10.2–10.6). Расписание запуска не создаётся. |
+| `get_statistic()` | Пять имён полей по BR-13.2. Один MATERIALIZED CTE доставленных заказов; деньги считаются до JOIN позиций. Лучшее блюдо — по количеству, клиент — по числу заказов; ничья — `random()`. `best_user = client.login` (BR-2.6). Без доставок сумма 0, среднее и победители NULL. |
+| `how_much_money` | Рекурсивный CTE и LAG после заполнения месяцев без заказов (BR-11.9). Выплаты агрегируются отдельно. Без доставленных заказов отчёт пуст. Выплата в месяце без заказов даёт отрицательную прибыль по формуле FOOD-108, несмотря на нулевой пример. |
 
-`order_amount` остаётся проверяемым агрегатом состава. `product.rating` и
-`restaurant.rating` остаются агрегатами отзывов, как требует FOOD-105.
-Само наличие межтабличного агрегата не даёт функциональной зависимости
-между неключевыми столбцами одной базовой таблицы. При зависимостях,
-заданных требованиями, таблицы соответствуют 3НФ; исключение для
-GENERATED STORED не требуется, поскольку таких производных колонок больше нет.
+Даты генератора — пересечение последних 180 дней и шести календарных месяцев;
+ENUM — `enum_range()`, пароль — `md5(random()::text)`, UUID — `exts.uuid_generate_v4()`.
+Прямых вызовов собственных функций/процедур в генераторе нет; триггеры работают
+автоматически. Индексы `payment_order_idx`, `review_context_entity_idx` помогают
+поиску, но не заменяют правильную агрегацию (BR-11.8).
 
-### Декомпозиция отзыва без потерь
+## Права и архив
 
-Обозначим полную строку отзыва как `R`, её содержание с автором — `D`,
-контекст — `C`. Таблицы `D` и `C` пересекаются только по `review_id`, который
-является ключом обеих. Поэтому соединение `D JOIN C USING (review_id)`
-восстанавливает исходную строку без размножения и ложных комбинаций.
-Взаимные FK дополнительно гарантируют, что при COMMIT нет непарных строк,
-которые потерялись бы при JOIN. Это декомпозиция без потерь.
+`grants.sql` выполняется после создания схемы или восстановления архива.
+Он настраивает LOGIN-роль `inspector` с паролем FOOD-109, правами схемы и её
+таблиц, представлений, последовательностей, процедур, функций и ENUM.
+Для UUID выдаются USAGE схемы `exts` и EXECUTE функции; `search_path` —
+`lisanov_food, exts`. Доступны необходимые представления метаданных.
+Суперпользовательские права, создание ролей и членство во владельце схемы
+не выдаются; старые административные атрибуты существующей роли не сбрасываются.
 
-Зависимость `order_id → client_id` сохраняется как межтабличное бизнес-правило,
-проверяемое триггером, но не нарушает 3НФ ни `review_data`, ни `review_context`.
-Обе исходные ссылки REVIEW из ERD представлены прямыми физическими FK
-в соответствующих частях одной сущности. Дополнительная таблица необходима
-для такого разделения, а не для произвольного увеличения числа таблиц.
-
-### Совместимость SQL-интерфейса
-
-Комиссия, итог и сумма попытки отражают текущую стоимость заказа. Автор отзыва
-после файла 15 хранится в `review_data` и не меняется автоматически при смене
-клиента заказа; согласованность автора проверяется к COMMIT.
-
-Поддерживаются SELECT, INSERT, UPDATE, DELETE и RETURNING через исходные имена.
-Это возвращает доступ к `payment.amount` в D.9 и `review.client_id` в E.3.
-Для E.3 необходимо выбирать клиента и объект именно из указанного заказа:
-независимые `LIMIT 1` в шаблоне не гарантируют выполнение BR-9.2.
-Представления не заменяют таблицы для TRUNCATE, целей внешних ключей и
-ON CONFLICT. При конкурентном изменении строки запись по устаревшим
-данным отклоняется с `40001`; требуется повторить транзакцию после чтения.
-При INSERT заказа статус сначала `ожидает`, после успешной оплаты — `оплачен`;
-явно переданный неверный производный статус отклоняется сразу.
-Для очистки используется `erase_test_data()`; все физические FK
-ссылаются на базовые таблицы.
-
-Переименование разрешено BR-13.2; все 15 связей концептуальной ERD
-сопоставлены физическим FK выше. Вывод о 3НФ основан на ключах и зависимостях,
-а работоспособность конкретной реализации — на проверках из [tests.md](tests.md).
-Это не заменяет оценку преподавателем остальных критериев задания.
-
-## Пользователь проверки и резервная копия
-
-`grants.sql` выполняется после файла 15 или после восстановления архива.
-Он создаёт/настраивает LOGIN-роль `inspector` с учебным паролем FOOD-109,
-выдаёт права на схему и её таблицы, представления, последовательности,
-процедуры/функции и ENUM. Для UUID выдаются USAGE схемы `exts` и EXECUTE
-`uuid_generate_v4()`. `search_path` текущей базы — `lisanov_food, exts`.
-
-Роль читает необходимые представления метаданных. Скрипт не выдаёт права
-суперпользователя, создания ролей или членство во владельце схемы;
-существующие административные атрибуты роли отдельно не сбрасываются.
-
-Архив FOOD-110 должен содержать итоговую схему после файла 15 и её данные,
-создаваться через `pg_dump -Fc --schema=lisanov_food --no-acl` и проверяться
-восстановлением в отдельную пустую базу. `exts` и `uuid-ossp` подготавливаются
-отдельно по BR-13.3; права применяются отдельным `grants.sql`.
-Архив после файла 15 создан и восстановлен на нативном PostgreSQL 18.6
-6 декабря 2026 года. Все исходные строки сохранены, данные 13 таблиц
-и 7 представлений совпали после восстановления. Определения схемы совпали
-с чистой установкой 01–15. Отдельный вход под `inspector` проверен.
-Подробный протокол — в [tests.md](tests.md).
+Архив FOOD-110 содержит только `lisanov_food` и данные, формат — `pg_dump -Fc`,
+без ACL. `exts`/`uuid-ossp` подготавливаются отдельно (BR-13.3), права — через
+`grants.sql`. Протокол восстановления, сравнения данных и входа под `inspector`
+приведён в [tests.md](tests.md).
