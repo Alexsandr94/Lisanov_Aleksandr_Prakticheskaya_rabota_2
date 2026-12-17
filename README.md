@@ -1,64 +1,45 @@
-# FoodExpress — практическая работа по базам данных
+# FoodExpress · Практическая работа 2
 
-Студент: **Лисанов Александр**. Схема PostgreSQL: `lisanov_food`.
+Александр Лисанов · PostgreSQL · схема `lisanov_food`
 
-## Файлы
-
-| Файл | Назначение |
-|---|---|
-| [01_schema.sql](db/schema/01_schema.sql) | Создание итоговой схемы, таблиц, представлений, функций и триггеров |
-| [grants.sql](db/schema/grants.sql) | Пользователь `inspector` и права доступа |
-| [constraints.md](db/constraints.md) | Ограничения, ссылки на бизнес-правила и обоснование 3НФ |
-| [tests.md](db/tests.md) | Результаты проверок и SQL для повторного запуска |
-| [foodexpress_lisanov.backup](db/foodexpress_lisanov.backup) | Архив схемы и данных |
-
-Условия задания: [бэклог](docs/backlog.md), [бизнес-правила](docs/company-rules.md),
-[ERD](docs/erd.md), [приёмка](docs/acceptance.md).
+[Задания](docs/backlog.md) · [Модель](docs/erd.md) · [Ограничения](db/constraints.md) · [Протокол проверки](db/tests.md)
 
 ## Восстановление архива
 
-Проверено на PostgreSQL 18.6. Команды выполняются из корня репозитория.
-Укажите своего администратора PostgreSQL и имя новой базы. Администратор
-должен иметь права создавать базу, расширение и роли.
+Проверено в PostgreSQL 18.6. Используйте утилиты версии 18 и отдельную пустую учебную БД. Команды запускаются из корня репозитория. При необходимости задайте PGHOST и PGPORT для своего экземпляра PostgreSQL. Владелец объектов архива — postgres. Роль inspector получает доступ после восстановления. Запустите grants.sql через psql. Для новой роли inspector дважды введите учебный пароль из [FOOD-109](docs/backlog.md#food-109-пользователь-inspector). Если роль уже существует, её пароль и параметры входа сохраняются.
+
+В подготовленной БД уже должны быть схема exts и расширение uuid-ossp в ней (BR-13.3). Для самостоятельной проверки в новом кластере их один раз устанавливает администратор.
 
 ```bash
-(
-  FOOD_DB_ADMIN=aleksandr
-  FOOD_DB_NAME=foodexpress_final_restore_check
-
-  createdb -h localhost -p 5432 -U "$FOOD_DB_ADMIN" --template=template0 "$FOOD_DB_NAME" || exit 1
-  psql -X -v ON_ERROR_STOP=1 -h localhost -p 5432 -U "$FOOD_DB_ADMIN" -d "$FOOD_DB_NAME" -c 'CREATE SCHEMA exts; CREATE EXTENSION "uuid-ossp" WITH SCHEMA exts;' || exit 1
-  pg_restore -h localhost -p 5432 -U "$FOOD_DB_ADMIN" -d "$FOOD_DB_NAME" --no-owner --no-acl --exit-on-error --single-transaction db/foodexpress_lisanov.backup || exit 1
-  psql -X -v ON_ERROR_STOP=1 -h localhost -p 5432 -U "$FOOD_DB_ADMIN" -d "$FOOD_DB_NAME" -f db/schema/grants.sql || exit 1
-)
+createdb -U postgres food_check
+psql -X -v ON_ERROR_STOP=1 -U postgres -d food_check -c 'CREATE SCHEMA exts; CREATE EXTENSION "uuid-ossp" SCHEMA exts;'
 ```
 
-Архив содержит только `lisanov_food`. Схема `exts` и расширение `uuid-ossp`
-подготавливаются отдельно по BR-13.3. После восстановления `01_schema.sql`
-запускать не нужно. Если база уже существует, выберите другое новое имя.
+Восстановите архив без тестовых данных и выдайте права.
 
-## Создание из SQL
+```bash
+pg_restore -e -1 -U postgres -d food_check db/foodexpress_lisanov.backup
+psql -X -v ON_ERROR_STOP=1 -U postgres -d food_check -f db/schema/grants.sql
+psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U inspector -d food_check -f db/tests/check.sql
+```
 
-Для установки без архива:
+Если администратор использует другое имя, добавьте к pg_restore параметр `--no-owner` и укажите его роль в командах администратора. Для установки из исходников в отдельной пустой БД с exts замените только команду pg_restore следующей командой.
 
-1. Подготовить пустую базу, схему `exts` и расширение `uuid-ossp`.
-2. Выполнить целиком `db/schema/01_schema.sql` с остановкой при ошибке.
-3. Выполнить `db/schema/grants.sql` администратором.
-4. Подключиться под `inspector` и вызвать `CALL lisanov_food.insert_test_data(10);`.
+```bash
+psql -X -v ON_ERROR_STOP=1 -U postgres -d food_check -f db/schema/01_schema.sql
+```
 
-`01_schema.sql` создаёт сразу итоговую схему и предназначен для пустой базы.
-В DBeaver используйте выполнение всего скрипта. В `psql` — параметр
-`-v ON_ERROR_STOP=1`.
+## Работа с данными
 
-Пользователь: `inspector`. Пароль по заданию: `NetoSQL2025`.
-Команды проверки приведены в [tests.md](db/tests.md).
+После автоматической проверки тестовые изменения откатываются. Для ручной проверки выполните под inspector в учебной БД следующие команды.
 
-## Особенности схемы
+```sql
+CALL insert_test_data(10);
+SELECT * FROM get_statistic();
+CALL courier_salary();
+SELECT * FROM how_much_money ORDER BY year_month;
+```
 
-В базе 13 таблиц, 8 ENUM и 7 представлений. `"order"`, `payment`, `review`
-поддерживают чтение и запись; вычисляемые поля не дублируются в таблицах.
-`order_details`, `payment_details`, `review_details` предназначены для чтения.
-Отзыв хранится в двух связанных таблицах: содержание с автором и контекст заказа.
+Заказ и его позиции записываются в одной транзакции. Цену позиции фиксирует база. Комиссия и итог рассчитываются автоматически. Оплату можно добавить позже. В момент завершения доставки требуется успешный платёж.
 
-`TRUNCATE`, `ON CONFLICT` и FK на представления не поддерживаются.
-Для очистки используйте `CALL lisanov_food.erase_test_data();`.
+Процедура erase_test_data очищает все 12 таблиц. Используйте её только в учебной базе.
