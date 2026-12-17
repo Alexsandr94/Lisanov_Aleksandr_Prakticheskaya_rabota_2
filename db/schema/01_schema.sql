@@ -58,15 +58,15 @@ SET LOCAL search_path = lisanov_food, pg_catalog;
 
 CREATE TABLE client (
     client_id uuid PRIMARY KEY DEFAULT exts.uuid_generate_v4(),
-    login varchar(100) NOT NULL UNIQUE,
-    password char(32) NOT NULL,
-    phone_number varchar(20) NOT NULL UNIQUE
+    login varchar(100) NOT NULL CHECK (login ~ '[^[:space:]]') UNIQUE,
+    password char(32) NOT NULL CHECK (password::text ~ '^[0-9a-f]{32}$'),
+    phone_number varchar(20) NOT NULL CHECK (phone_number ~ '[^[:space:]]') UNIQUE
 );
 
 CREATE TABLE address (
     address_id uuid PRIMARY KEY DEFAULT exts.uuid_generate_v4(),
-    street varchar(200) NOT NULL,
-    house_number varchar(20) NOT NULL,
+    street varchar(200) NOT NULL CHECK (street ~ '[^[:space:]]'),
+    house_number varchar(20) NOT NULL CHECK (house_number ~ '[^[:space:]]'),
     apartment_office varchar(20),
     UNIQUE NULLS NOT DISTINCT (street, house_number, apartment_office)
 );
@@ -79,24 +79,24 @@ CREATE TABLE client_address (
 
 CREATE TABLE restaurant (
     restaurant_id uuid PRIMARY KEY DEFAULT exts.uuid_generate_v4(),
-    restaurant_name varchar(200) NOT NULL,
+    restaurant_name varchar(200) NOT NULL CHECK (restaurant_name ~ '[^[:space:]]'),
     address_id uuid NOT NULL UNIQUE REFERENCES address,
-    description text NOT NULL,
+    description text NOT NULL CHECK (description ~ '[^[:space:]]'),
     work_start time NOT NULL,
     work_end time NOT NULL CHECK (work_end > work_start),
-    inn varchar(12) NOT NULL,
-    ogrn varchar(15) NOT NULL,
-    bank_account varchar(20) NOT NULL,
+    inn varchar(12) NOT NULL CHECK (inn ~ '[^[:space:]]'),
+    ogrn varchar(15) NOT NULL CHECK (ogrn ~ '[^[:space:]]'),
+    bank_account varchar(20) NOT NULL CHECK (bank_account ~ '[^[:space:]]'),
     rating numeric(3,2) CHECK (rating BETWEEN 0 AND 5),
     status restaurant_status NOT NULL
 );
 
 CREATE TABLE courier (
     courier_id uuid PRIMARY KEY DEFAULT exts.uuid_generate_v4(),
-    last_name varchar(100) NOT NULL,
-    first_name varchar(100) NOT NULL,
-    middle_name varchar(100) NOT NULL,
-    phone_number varchar(20) NOT NULL,
+    last_name varchar(100) NOT NULL CHECK (last_name ~ '[^[:space:]]'),
+    first_name varchar(100) NOT NULL CHECK (first_name ~ '[^[:space:]]'),
+    middle_name varchar(100) NOT NULL CHECK (middle_name ~ '[^[:space:]]'),
+    phone_number varchar(20) NOT NULL CHECK (phone_number ~ '[^[:space:]]'),
     status courier_status NOT NULL,
     hire_date date NOT NULL,
     dismissal_date date,
@@ -115,19 +115,19 @@ CREATE TABLE courier_pay (
 
 CREATE TABLE product_category (
     product_category_id uuid PRIMARY KEY DEFAULT exts.uuid_generate_v4(),
-    product_category_name varchar(100) NOT NULL
+    product_category_name varchar(100) NOT NULL CHECK (product_category_name ~ '[^[:space:]]')
 );
 
 CREATE TABLE product (
     product_id uuid PRIMARY KEY DEFAULT exts.uuid_generate_v4(),
-    product_name varchar(200) NOT NULL,
+    product_name varchar(200) NOT NULL CHECK (product_name ~ '[^[:space:]]'),
     product_category_id uuid NOT NULL REFERENCES product_category,
     restaurant_id uuid NOT NULL REFERENCES restaurant,
     price numeric(7,2) NOT NULL CHECK (price >= 0 AND price <> 'NaN'),
     photo_url text,
     rating numeric(3,2) CHECK (rating BETWEEN 0 AND 5),
     status product_status NOT NULL,
-    description text NOT NULL
+    description text NOT NULL CHECK (description ~ '[^[:space:]]')
 );
 
 CREATE TABLE "order" (
@@ -164,7 +164,7 @@ CREATE TABLE payment (
     order_id uuid NOT NULL REFERENCES "order",
     payment_type payment_type NOT NULL,
     amount numeric(11,2) NOT NULL,
-    transaction_reference varchar(128) NOT NULL UNIQUE,
+    transaction_reference varchar(128) NOT NULL CHECK (transaction_reference ~ '[^[:space:]]') UNIQUE,
     transaction_timestamp timestamp NOT NULL,
     status payment_status NOT NULL
 );
@@ -178,7 +178,7 @@ CREATE TABLE review (
     review_timestamp timestamp NOT NULL DEFAULT localtimestamp,
     entity_type review_entity_type NOT NULL,
     entity_id uuid NOT NULL,
-    description text NOT NULL,
+    description text NOT NULL CHECK (description ~ '[^[:space:]]'),
     photo_url text,
     rating numeric(3,2) NOT NULL CHECK (rating BETWEEN 1 AND 5),
     UNIQUE (order_id, entity_type, entity_id)
@@ -189,11 +189,17 @@ CREATE INDEX review_target_idx ON review(entity_type, entity_id);
 CREATE FUNCTION capture_price() RETURNS trigger LANGUAGE plpgsql
 SET search_path = pg_catalog, lisanov_food AS $$
 BEGIN
+    IF TG_OP = 'UPDATE' AND NEW.product_id = OLD.product_id THEN
+        IF NEW.unit_price IS DISTINCT FROM OLD.unit_price THEN
+            RAISE EXCEPTION 'Нельзя изменить цену выбранного блюда' USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END IF;
     SELECT price INTO NEW.unit_price FROM product WHERE product_id = NEW.product_id;
     RETURN NEW;
 END $$;
 
-CREATE TRIGGER item_price BEFORE INSERT OR UPDATE OF product_id ON order_structure
+CREATE TRIGGER item_price BEFORE INSERT OR UPDATE OF product_id, unit_price ON order_structure
 FOR EACH ROW EXECUTE FUNCTION capture_price();
 
 -- BR-8.7. Заказ можно создать до первой попытки оплаты.
@@ -286,12 +292,44 @@ FOR EACH ROW EXECUTE FUNCTION check_restaurant();
 CREATE PROCEDURE add_product(p_restaurant_id uuid, p_product_category_id uuid,
     p_name text, p_price numeric, p_rating numeric, p_status product_status,
     p_description text, p_photo_url text DEFAULT NULL)
-LANGUAGE sql SET search_path = pg_catalog, lisanov_food AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, lisanov_food AS $$
+BEGIN
+    -- Аргумент рейтинга не записываем. Цена при приведении к копейкам может округлиться до нуля.
+    IF p_rating NOT BETWEEN 0 AND 5 THEN
+        RAISE EXCEPTION 'Рейтинг должен быть от 0 до 5' USING ERRCODE = '23514';
+    END IF;
+    IF p_price < 0 THEN
+        RAISE EXCEPTION 'Цена не может быть отрицательной' USING ERRCODE = '23514';
+    END IF;
     INSERT INTO product(restaurant_id, product_category_id, product_name, price,
                         status, description, photo_url)
     VALUES (p_restaurant_id, p_product_category_id, p_name, p_price,
             p_status, p_description, p_photo_url);
-$$;
+END $$;
+
+-- Даже при прямой записи агрегат должен совпадать с отзывами.
+CREATE FUNCTION check_rating() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog, lisanov_food AS $$
+DECLARE
+    target uuid;
+    kind review_entity_type := TG_ARGV[0];
+BEGIN
+    IF kind = 'блюдо' THEN
+        target := NEW.product_id;
+    ELSE
+        target := NEW.restaurant_id;
+    END IF;
+    IF NEW.rating IS DISTINCT FROM (SELECT round(avg(rating), 2) FROM review
+                                   WHERE entity_type = kind AND entity_id = target) THEN
+        RAISE EXCEPTION 'BR-9.6/7: рейтинг определяется отзывами' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER product_rating BEFORE INSERT OR UPDATE OF rating ON product
+FOR EACH ROW EXECUTE FUNCTION check_rating('блюдо');
+CREATE TRIGGER restaurant_rating BEFORE INSERT OR UPDATE OF rating ON restaurant
+FOR EACH ROW EXECUTE FUNCTION check_rating('ресторан');
 
 -- FOOD-105. При переносе отзыва затронуты прежняя и новая цели.
 CREATE FUNCTION rating_change() RETURNS trigger LANGUAGE plpgsql
@@ -366,7 +404,6 @@ DECLARE
     target uuid;
     cost numeric;
     subtotal numeric;
-    total numeric;
     idx integer;
     start_idx integer;
     n integer;
@@ -374,6 +411,7 @@ DECLARE
     v_month timestamp;
     ordered timestamp;
     finished timestamp;
+    shop_status restaurant_status;
     person_status courier_status;
     state order_status;
     kind review_entity_type;
@@ -434,6 +472,7 @@ BEGIN
     END LOOP;
 
     FOR i IN 1..value LOOP
+        shop_status := shops[1+floor(random()*cardinality(shops))::int];
         INSERT INTO restaurant(restaurant_name,address_id,description,work_start,work_end,
                                inn,ogrn,bank_account,status)
         VALUES ('Кафе ' || batch || '-' || i, addresses[i], 'Домашняя кухня',
@@ -441,7 +480,7 @@ BEGIN
                 lpad(floor(random()*1e10)::bigint::text,10,'0'),
                 lpad(floor(random()*1e13)::bigint::text,13,'0'),
                 '40702' || lpad(floor(random()*1e15)::bigint::text,15,'0'),
-                shops[1+floor(random()*cardinality(shops))::int])
+                shop_status)
         RETURNING restaurant_id INTO rid;
 
         FOR j IN 1..5 LOOP
@@ -477,27 +516,38 @@ BEGIN
 
             state := states[1+floor(random()*cardinality(states))::int];
             IF j <= 3 THEN state := states[array_position(states,'доставлен')]; END IF;
+            IF state IN ('создан','готовится','в_доставке') THEN
+                IF shop_status = 'неактивен' THEN
+                    state := states[array_position(states,'отменён')];
+                ELSE
+                    UPDATE product SET status = 'доступно'
+                    WHERE product_id = ANY(items[1:n]) AND status <> 'доступно';
+                END IF;
+            END IF;
             ordered := first_month + random()*(localtimestamp-first_month);
             finished := CASE WHEN state='доставлен' THEN
                 ordered+random()*least(interval '2 hours',localtimestamp-ordered) END;
-            INSERT INTO "order"(client_id,address_id,restaurant_id,courier_id,order_timestamp,
-                                delivery_timestamp,status,order_amount)
-            VALUES (cid,aid,rid,
-                    CASE WHEN state IN ('создан','готовится','в_доставке')
-                         THEN active_drivers[1+floor(random()*cardinality(active_drivers))::int]
-                         ELSE couriers[1+floor(random()*value)::int] END,
-                    ordered,finished,state,subtotal)
-            RETURNING order_id,total_amount INTO oid,total;
-
-            FOR k IN 1..n LOOP
-                INSERT INTO order_structure(order_id,product_id,quantity)
-                VALUES (oid,items[k],portions[k]);
-            END LOOP;
-            -- По BR-11.7 платежей ровно столько же, сколько заказов.
+            -- Одна команда для заказа, позиций и оплаты работает и при IMMEDIATE.
+            oid := exts.uuid_generate_v4();
+            WITH placed AS (
+                INSERT INTO "order"(order_id,client_id,address_id,restaurant_id,courier_id,
+                                    order_timestamp,delivery_timestamp,status,order_amount,pay_status)
+                VALUES (oid,cid,aid,rid,
+                        CASE WHEN state IN ('создан','готовится','в_доставке')
+                             THEN active_drivers[1+floor(random()*cardinality(active_drivers))::int]
+                             ELSE couriers[1+floor(random()*value)::int] END,
+                        ordered,finished,state,subtotal,'оплачен')
+                RETURNING order_id,total_amount
+            ), lines AS (
+                INSERT INTO order_structure(order_id,product_id,quantity,unit_price)
+                SELECT order_id,items[pos],portions[pos],prices[1+(start_idx+pos-1)%5]
+                FROM placed CROSS JOIN generate_series(1,n) pos
+            )
             INSERT INTO payment(order_id,payment_type,amount,transaction_reference,
                                 transaction_timestamp,status)
-            VALUES (oid,methods[1+floor(random()*cardinality(methods))::int],total,
-                    'test-' || oid,ordered,payment_states[array_position(payment_states,'успех')]);
+            SELECT order_id,methods[1+floor(random()*cardinality(methods))::int],total_amount,
+                   'test-' || order_id,ordered,payment_states[array_position(payment_states,'успех')]
+            FROM placed;
 
             -- Пять отзывов на три доставленных заказа. На первые два ещё и отзыв о заказе.
             IF j <= 3 THEN
