@@ -23,6 +23,11 @@ BEGIN
     ASSERT current_setting('foodexpress.generating',true) IS DISTINCT FROM 'on';
     ASSERT NOT EXISTS (SELECT FROM "order" o JOIN courier c USING(courier_id)
                        WHERE o.status IN ('создан','готовится','в_доставке') AND c.status='уволен');
+    ASSERT NOT EXISTS (
+        SELECT FROM "order" o JOIN restaurant r USING(restaurant_id)
+        JOIN order_structure s USING(order_id) JOIN product p USING(product_id)
+        WHERE o.status IN ('создан','готовится','в_доставке')
+          AND (r.status <> 'активен' OR p.status <> 'доступно'));
     ASSERT NOT EXISTS (SELECT FROM pg_tables WHERE schemaname='lisanov_food'
                        AND has_table_privilege(current_user,format('%I.%I',schemaname,tablename),'TRUNCATE'));
     ASSERT (SELECT count(*) FROM client)=10 AND (SELECT count(*) FROM courier)=10;
@@ -123,6 +128,38 @@ BEGIN
     CALL add_product(rid,cat,'Тестовое блюдо',1820,4.5,'доступно','Описание');
     SELECT product_id INTO STRICT pid FROM product WHERE rating IS NULL;
     BEGIN
+        UPDATE client SET password='abc';
+        ASSERT false;
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    BEGIN
+        UPDATE client SET login='  ';
+        ASSERT false;
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    BEGIN
+        UPDATE client SET phone_number='';
+        ASSERT false;
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    BEGIN
+        UPDATE product SET rating=5;
+        ASSERT false;
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    BEGIN
+        UPDATE restaurant SET rating=1;
+        ASSERT false;
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    BEGIN
+        CALL add_product(rid,cat,'Ошибка',1,8,'доступно','Описание');
+        ASSERT false;
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    BEGIN
+        CALL add_product(rid,cat,'Ошибка',-0.001,NULL,'доступно','Описание');
+        ASSERT false;
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    BEGIN
+        CALL add_product(rid,cat,' ',1,NULL,'доступно','Описание');
+        ASSERT false;
+    EXCEPTION WHEN check_violation THEN NULL; END;
+    BEGIN
         CALL add_product(rid,cat,'Ошибка',-1,NULL,'доступно','Описание');
         ASSERT false;
     EXCEPTION WHEN check_violation THEN NULL; END;
@@ -173,6 +210,10 @@ BEGIN
         IF i=1 THEN first_review:=rev; END IF;
     END LOOP;
     ASSERT (SELECT rating=4 FROM product);
+    BEGIN
+        UPDATE product SET rating=NULL;
+        ASSERT false;
+    EXCEPTION WHEN check_violation THEN NULL; END;
     DELETE FROM review WHERE review_id=first_review;
     ASSERT (SELECT rating=4.5 FROM product);
     UPDATE review SET entity_type='ресторан',entity_id=rid WHERE review_id=rev;
@@ -253,8 +294,22 @@ BEGIN
         DELETE FROM order_structure WHERE order_id=oid;
         ASSERT false;
     EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM LIKE 'BR-7.10%'; END;
+    BEGIN
+        UPDATE order_structure SET quantity=1,unit_price=910 WHERE order_id=oid;
+        ASSERT false;
+    EXCEPTION WHEN check_violation THEN NULL; END;
     UPDATE product SET price=300 WHERE product_id=pid;
+    UPDATE order_structure SET product_id=pid WHERE order_id=oid;
     ASSERT (SELECT unit_price=1820 FROM order_structure WHERE order_id=oid);
+END $$;
+-- Генерация в режиме немедленной проверки на пустой схеме.
+SET CONSTRAINTS ALL IMMEDIATE;
+CALL erase_test_data();
+CALL insert_test_data(1);
+DO $$
+BEGIN
+    ASSERT (SELECT count(*) FROM "order") = 5;
+    ASSERT (SELECT count(*) FROM payment) = 5;
 END $$;
 ROLLBACK;
 SELECT 'OK' AS result;
