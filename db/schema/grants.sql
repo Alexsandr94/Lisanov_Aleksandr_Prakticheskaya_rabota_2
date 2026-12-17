@@ -2,15 +2,15 @@
 
 BEGIN;
 
+-- psql запрашивает пароль только при создании учебной роли (FOOD-109).
+SELECT NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'inspector') AS new_inspector \gset
+\if :new_inspector
+    CREATE ROLE inspector LOGIN;
+    \password inspector
+\endif
+
 DO $$
 BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'inspector'
-    ) THEN
-        CREATE ROLE inspector;
-    END IF;
-    ALTER ROLE inspector LOGIN PASSWORD 'NetoSQL2025';
-
     EXECUTE format(
         'GRANT CONNECT ON DATABASE %I TO inspector', current_database()
     );
@@ -25,9 +25,9 @@ $$;
 GRANT ALL PRIVILEGES ON SCHEMA lisanov_food TO inspector;
 GRANT USAGE ON SCHEMA information_schema, pg_catalog, exts TO inspector;
 
-GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA lisanov_food TO inspector;
-GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA lisanov_food TO inspector;
-GRANT ALL PRIVILEGES ON ALL ROUTINES IN SCHEMA lisanov_food TO inspector;
+REVOKE TRUNCATE ON ALL TABLES IN SCHEMA lisanov_food FROM inspector;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA lisanov_food TO inspector;
+GRANT EXECUTE ON ALL ROUTINES IN SCHEMA lisanov_food TO inspector;
 
 GRANT USAGE ON TYPE
     lisanov_food.restaurant_status,
