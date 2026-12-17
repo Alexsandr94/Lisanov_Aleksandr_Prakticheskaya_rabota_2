@@ -119,7 +119,7 @@ DELETE FROM product;
 DO $$
 DECLARE
     rid uuid; cat uuid; pid uuid; cid uuid; aid uuid; courier_key uuid;
-    orders uuid[]; oid uuid; rev uuid; first_review uuid;
+    other_client uuid; oid uuid; rev uuid; first_review uuid;
 BEGIN
     SELECT restaurant_id INTO rid FROM restaurant;
     SELECT product_category_id INTO cat FROM product_category;
@@ -187,7 +187,6 @@ BEGIN
         VALUES(cid,rid,aid,910,date_trunc('month',current_date) -
                CASE WHEN i=1 THEN interval '2 months' ELSE interval '0' END)
         RETURNING order_id INTO oid;
-        orders[i]:=oid;
         INSERT INTO order_structure(order_id,product_id,quantity) VALUES(oid,pid,0.5);
         SET CONSTRAINTS ALL IMMEDIATE;
         ASSERT (SELECT courier_id IS NULL AND pay_status='ожидает' AND total_amount=1001
@@ -209,6 +208,35 @@ BEGIN
         VALUES(cid,oid,'блюдо',pid,'Тест',i+2) RETURNING review_id INTO rev;
         IF i=1 THEN first_review:=rev; END IF;
     END LOOP;
+    -- Проверяем BR-9.2 с существующим клиентом, которому доступен тот же адрес.
+    INSERT INTO client(login,password,phone_number)
+    VALUES ('second_client',md5(random()::text),'+70000000002') RETURNING client_id INTO other_client;
+    INSERT INTO client_address VALUES (other_client,aid);
+    BEGIN
+        UPDATE review SET client_id=other_client WHERE review_id=rev;
+        ASSERT false;
+    EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM LIKE 'BR-9.2%'; END;
+    BEGIN
+        UPDATE "order" SET client_id=other_client WHERE order_id=oid;
+        ASSERT false;
+    EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM LIKE 'BR-9.2%'; END;
+    DELETE FROM client_address WHERE client_id=other_client;
+    DELETE FROM client WHERE client_id=other_client;
+
+    -- Две попытки на один заказ. Даже сумма неуспешной попытки обязательна.
+    ASSERT (SELECT count(*)=2 AND bool_and(amount=1001) FROM payment WHERE order_id=oid);
+    BEGIN
+        UPDATE payment SET amount=1000 WHERE order_id=oid AND status='ошибка';
+        ASSERT false;
+    EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM LIKE 'BR-8.4%'; END;
+    BEGIN
+        SET CONSTRAINTS ALL DEFERRED;
+        UPDATE order_structure SET quantity=1 WHERE order_id=oid;
+        UPDATE "order" SET order_amount=1820 WHERE order_id=oid;
+        SET CONSTRAINTS ALL IMMEDIATE;
+        ASSERT false;
+    EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM LIKE 'BR-8.4%'; END;
+    ASSERT (SELECT total_amount=1001 FROM "order" WHERE order_id=oid);
     ASSERT (SELECT rating=4 FROM product);
     BEGIN
         UPDATE product SET rating=NULL;
