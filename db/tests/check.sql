@@ -20,6 +20,11 @@ CALL insert_test_data(10);
 SET CONSTRAINTS ALL IMMEDIATE;
 DO $$
 BEGIN
+    ASSERT current_setting('foodexpress.generating',true) IS DISTINCT FROM 'on';
+    ASSERT NOT EXISTS (SELECT FROM "order" o JOIN courier c USING(courier_id)
+                       WHERE o.status IN ('создан','готовится','в_доставке') AND c.status='уволен');
+    ASSERT NOT EXISTS (SELECT FROM pg_tables WHERE schemaname='lisanov_food'
+                       AND has_table_privilege(current_user,format('%I.%I',schemaname,tablename),'TRUNCATE'));
     ASSERT (SELECT count(*) FROM client)=10 AND (SELECT count(*) FROM courier)=10;
     ASSERT (SELECT count(*) FROM restaurant)=10 AND (SELECT count(*) FROM product_category)=10;
     ASSERT (SELECT count(*) FROM address)=50 AND (SELECT count(*) FROM client_address)=40;
@@ -100,8 +105,12 @@ END $$;
 SET CONSTRAINTS ALL DEFERRED;
 CALL insert_test_data(1);
 SET CONSTRAINTS ALL IMMEDIATE;
-TRUNCATE review,payment,order_structure,"order",courier_pay,product;
-UPDATE restaurant SET rating=NULL;
+WITH removed_reviews AS (DELETE FROM review),
+     removed_payments AS (DELETE FROM payment),
+     removed_items AS (DELETE FROM order_structure)
+DELETE FROM "order";
+DELETE FROM courier_pay;
+DELETE FROM product;
 DO $$
 DECLARE
     rid uuid; cat uuid; pid uuid; cid uuid; aid uuid; courier_key uuid;

@@ -322,18 +322,34 @@ BEGIN
 END $$;
 
 CREATE TRIGGER review_rating AFTER INSERT OR UPDATE OR DELETE ON review
-FOR EACH ROW EXECUTE FUNCTION rating_change();
+FOR EACH ROW
+WHEN (current_setting('foodexpress.generating', true) IS DISTINCT FROM 'on')
+EXECUTE FUNCTION rating_change();
 
 -- FOOD-103
 CREATE PROCEDURE erase_test_data() LANGUAGE sql SET search_path = pg_catalog, lisanov_food AS $$
-    TRUNCATE review, payment, order_structure, "order", courier_pay, product,
-             product_category, courier, restaurant, client_address, address, client;
+    -- Все части заказа удаляются одной командой, включая режим IMMEDIATE.
+    WITH removed_reviews AS (DELETE FROM review),
+         removed_payments AS (DELETE FROM payment),
+         removed_items AS (DELETE FROM order_structure)
+    DELETE FROM "order";
+    DELETE FROM courier_pay;
+    DELETE FROM product;
+    DELETE FROM product_category;
+    DELETE FROM courier;
+    DELETE FROM restaurant;
+    DELETE FROM client_address;
+    DELETE FROM address;
+    DELETE FROM client;
 $$;
 
 -- FOOD-102. В каждом блоке один ресторан, пять блюд и пять заказов.
 CREATE PROCEDURE insert_test_data(value integer)
-LANGUAGE plpgsql SET search_path = pg_catalog, lisanov_food AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, lisanov_food
+-- Параметр автоматически восстанавливается при выходе из процедуры.
+SET foodexpress.generating = 'on' AS $$
 DECLARE
+    active_drivers uuid[] := '{}';
     clients uuid[] := '{}';
     couriers uuid[] := '{}';
     categories uuid[] := '{}';
@@ -400,6 +416,9 @@ BEGIN
                 CASE WHEN person_status='уволен' THEN current_date END)
         RETURNING courier_id INTO id;
         couriers[i] := id;
+        IF person_status <> 'уволен' THEN
+            active_drivers := array_append(active_drivers,id);
+        END IF;
     END LOOP;
 
     -- Сначала адреса ресторанов, затем блоки из четырёх адресов клиентов.
@@ -463,7 +482,11 @@ BEGIN
                 ordered+random()*least(interval '2 hours',localtimestamp-ordered) END;
             INSERT INTO "order"(client_id,address_id,restaurant_id,courier_id,order_timestamp,
                                 delivery_timestamp,status,order_amount)
-            VALUES (cid,aid,rid,couriers[1+floor(random()*value)::int],ordered,finished,state,subtotal)
+            VALUES (cid,aid,rid,
+                    CASE WHEN state IN ('создан','готовится','в_доставке')
+                         THEN active_drivers[1+floor(random()*cardinality(active_drivers))::int]
+                         ELSE couriers[1+floor(random()*value)::int] END,
+                    ordered,finished,state,subtotal)
             RETURNING order_id,total_amount INTO oid,total;
 
             FOR k IN 1..n LOOP
@@ -494,6 +517,23 @@ BEGIN
             END IF;
         END LOOP;
     END LOOP;
+    -- Раздел 10 samples/all_examples.sql. Обрабатываем только новые заказы.
+    WITH scores AS (
+        SELECT r.entity_id, round(avg(r.rating),2) AS score
+        FROM review r JOIN "order" o USING(order_id)
+        WHERE o.client_id = ANY(clients) AND r.entity_type='блюдо'
+        GROUP BY r.entity_id
+    )
+    UPDATE product p SET rating=s.score FROM scores s WHERE p.product_id=s.entity_id;
+
+    WITH scores AS (
+        SELECT r.entity_id, round(avg(r.rating),2) AS score
+        FROM review r JOIN "order" o USING(order_id)
+        WHERE o.client_id = ANY(clients) AND r.entity_type='ресторан'
+        GROUP BY r.entity_id
+    )
+    UPDATE restaurant t SET rating=s.score FROM scores s WHERE t.restaurant_id=s.entity_id;
+
     -- История начислений только для созданных этим вызовом курьеров.
     FOR v_m IN 0..5 LOOP
         v_month := first_month + v_m * interval '1 month';

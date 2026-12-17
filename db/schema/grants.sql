@@ -25,7 +25,8 @@ $$;
 GRANT ALL PRIVILEGES ON SCHEMA lisanov_food TO inspector;
 GRANT USAGE ON SCHEMA information_schema, pg_catalog, exts TO inspector;
 
-GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA lisanov_food TO inspector;
+REVOKE TRUNCATE ON ALL TABLES IN SCHEMA lisanov_food FROM inspector;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA lisanov_food TO inspector;
 GRANT EXECUTE ON ALL ROUTINES IN SCHEMA lisanov_food TO inspector;
 
 GRANT USAGE ON TYPE
